@@ -65,6 +65,7 @@ struct Session {
 }
 
 struct ToolCall { id: String, name: String, arguments: serde_json::Value }
+struct ReplyPart { channel: DeltaChannel, text: String }
 struct Usage { prompt_tokens: u32, completion_tokens: u32, tokens_per_second: Option<f32> }
 struct LineRange { first: u32, last: u32 }          1-based, inclusive
 struct Attachment { path: String, lines: Option<LineRange>, content: String }
@@ -74,7 +75,7 @@ enum CompactionKind (tag "kind") { Elide, Summary { text: String, model: String 
 
 enum EventBody (tag "type") {
   User { text: String, attachments: Vec<Attachment>, workspace: Option<WorkspaceSnapshot>, system_rules: Option<String>, repo_rules: Option<String> },
-  Assistant { text: String, reasoning: String, tool_calls: Vec<ToolCall>, model: String, usage: Option<Usage> },
+  Assistant { text: String, reasoning: String, parts: Vec<ReplyPart>, tool_calls: Vec<ToolCall>, model: String, usage: Option<Usage> },
   ToolResult { call_id: String, name: String, output: String, is_error: bool },
   Compaction { through: u32, kind: CompactionKind },
   ModelSwitch { from: String, to: String },
@@ -90,6 +91,7 @@ struct Event { seq: u32, at: i64 ms, body: EventBody }
 ### Workspace Snapshot
 
 - `WorkspaceSnapshot.entries` holds at most 60 top-level names. A directory name ends with `/`.
+- The snapshot omits `.local-ide`.
 - The client sends the snapshot in each `RunStart`.
 - The engine stores the snapshot on the `User` event when it differs from the latest stored snapshot.
 - In each other case the engine stores `None`.
@@ -335,17 +337,30 @@ delegate { task: string, model?: string }     engine tool
        Returns the final answer of the child.
 ```
 
-- `glob` and `grep` skip `.git`, `node_modules`, `target`, `dist`, `build`, `.next`, `.venv`, and `__pycache__`.
+- `glob` and `grep` skip `.git`, `node_modules`, `target`, `dist`, `build`, `.next`, `.venv`, `__pycache__`, and `.local-ide`.
 - `glob` and `grep` skip paths that hold a character below U+0020 or U+007F.
+- A path with a `.local-ide` segment gives `error: path outside workspace`.
+- `read`, `grep`, and `edit` use the current text when the path has an unaccepted change.
+- `glob` includes a path that exists only in the current state.
+- An `edit` or `write` stores the change and updates the current state. The accepted file stays unchanged until the user accepts the change.
+- `.local-ide/unaccepted-changes.json` stores every unaccepted change.
+- `.local-ide/current-state.json` stores the current text of each path with an unaccepted change. That text is the accepted file plus every pending change.
+- The client rebuilds the current state from the unaccepted changes when it opens the folder.
+- Accept writes that current text through the chosen change to the accepted file.
+- Decline drops that change and every later unaccepted change on the same path.
+- A declined change is not kept for revert.
+- Automatic mode returns success while the change stays unaccepted.
+- Confirm mode waits for accept or decline.
 - Unsaved editor text gives `error: <path> has unsaved changes in the editor. Ask the user to save or discard them.`
 - A file that changed during approval gives `error: <path> changed on disk during the approval. Call the tool again.`
-- A declined change gives `error: the user declined this change` with `is_error = true`.
+- A declined change in confirm mode gives `error: the user declined this change` with `is_error = true`.
+- Revert while the path has unaccepted changes gives `error: <path> has unaccepted changes. Accept or decline them first.`
 - No open workspace gives `error: no workspace is open`.
 - `delegate` without `model` uses the model of the parent.
 - `delegate` with an unknown model gives `error: unknown model: <id>. Choose one of: <ids>`.
 - A failed child gives an error result with the reason and the last answer of the child.
 
-The change journal keeps the last 200 edits and writes with the earlier and the new file text.
+The change journal keeps the last 200 accepted edits and writes with the earlier and the new file text.
 The total recorded character count stays at or below 16000000.
 The client drops the oldest entries until the total fits.
 One entry that alone passes the limit is not recorded.
@@ -369,6 +384,14 @@ The `prompt` crate and `crates/engine/src/run.rs` implement these rules.
 - The engine caps each attachment content at `tool_output_limit`.
 - Rendering is deterministic and append-only between compactions.
 - Reasoning text never returns to the model.
+- `parts` holds one reply in time order.
+- One part is a consecutive run of one channel.
+- `text` is the visible reply. The prompt uses `text`.
+- `reasoning` joins the reasoning parts in that same order.
+- The prompt does not use `parts`.
+- An assistant event stored before `parts` decodes as an empty list.
+- The client shows `parts` when the list is not empty.
+- The client shows `reasoning`, then `text`, when the list is empty.
 
 Token estimate:
 

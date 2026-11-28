@@ -22,7 +22,7 @@ llama-swap keeps one model on the GPU.
 | `crates/prompt` | Pure rendering of an event log for one profile, with compaction, token estimates, and reply parsing. |
 | `crates/inference` | Streaming client for the llama-swap chat completions endpoint. |
 | `crates/engine` | The `local-ide` binary: HTTP API, WebSocket, static assets, access policy, run lock, and agent loop. |
-| `web/src/agent` | Tool host for the workspace tools, change journal, search worker, and session state. |
+| `web/src/agent` | Tool host for the workspace tools, change journal, unaccepted changes, current state, search worker, and session state. |
 | `web/src/agentPanel` | Chat transcript, composer, Markdown view, and diff rows. |
 | `web/src/design` | Design tokens, fonts, icons, and the color scheme. |
 | `web/src/editor` | CodeMirror 6 editor area with languages and theme. |
@@ -52,7 +52,7 @@ llama-swap keeps one model on the GPU.
 8. The engine forwards the reply stream as `Delta` frames.
 9. The engine appends the `Assistant` event and sends it as an `Event` frame.
 10. For each workspace tool call, in order, the engine sends a `ToolCall` frame.
-11. The browser executes the tool and answers with a `ToolResult` frame.
+11. The browser executes the tool and answers with a `ToolResult` frame. An edit or a write updates the current state before that answer. The accepted file changes when the user accepts the change.
 12. The engine caps the output, appends the `ToolResult` event, and sends it as an `Event` frame.
 13. For a `delegate` call, the engine runs a child agent in a new session and waits for its answer.
 14. Steps 5 to 13 repeat until a reply has no tool call or the step limit stops the run.
@@ -87,6 +87,8 @@ A cancel, a failure, or a closed WebSocket connection also ends the run.
     Reason: a browser cannot start processes.
 12. **System rules come from the engine configuration. Repo rules come from `AGENTS.md` in the open folder.**
     Reason: the engine has no view of the folder. The browser reads that one file. Both texts freeze on the first user event, so the prompt prefix stays stable.
+13. **Unaccepted changes stay out of the accepted file until the user accepts them.**
+    Reason: the agent reads the current state, which includes every pending change, and the editor can show that diff. `.local-ide/unaccepted-changes.json` stores the changes. `.local-ide/current-state.json` stores the current text. A declined change is dropped. The journal keeps an accepted change so revert can restore it. Accept and Decline in the editor apply to the whole file. The merge view has no per-chunk controls, because a chunk control would change the editor text outside the review files. In confirm mode the decision wait stays outside the file queue, because a wait inside that queue blocks Accept.
 
 ## Module Boundaries
 

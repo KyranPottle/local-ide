@@ -341,3 +341,52 @@ test("paths outside the workspace fail through the full stack", async () => {
   expect(requestText(1, requests)).toContain(PATH_OUTSIDE_WORKSPACE)
   expect(requestText(2, requests)).toContain(PATH_OUTSIDE_WORKSPACE)
 })
+
+test("reasoning and the reply stay in time order", async () => {
+  await openScratch(page)
+  await queueReplies([{ text: "<think>First thought</think>\nHello\n<think>Second thought</think>\nDone." }])
+  await send(page, "Explain the order")
+  await waitForIdle(page)
+
+  const rows = transcriptOf(page).locator(".message-user, .reasoning, .message-assistant")
+  await expect(rows).toHaveCount(5)
+  await expect(rows.nth(0)).toContainText("Explain the order")
+  await expect(rows.nth(1)).toContainText("First thought")
+  await expect(rows.nth(2)).toContainText("Hello")
+  await expect(rows.nth(3)).toContainText("Second thought")
+  await expect(rows.nth(4)).toContainText("Done.")
+})
+
+test("each reply follows its message and a new session starts empty", async () => {
+  await openScratch(page)
+  await queueReplies([{ text: "First answer." }, { text: "Second answer." }, { text: "Fresh answer." }])
+  await send(page, "Turn one")
+  await waitForIdle(page)
+  await send(page, "Turn two")
+  await waitForIdle(page)
+
+  const transcript = transcriptOf(page)
+  const messages = transcript.locator(".message")
+  await expect(messages).toHaveCount(4)
+  await expect(messages.nth(0)).toContainText("Turn one")
+  await expect(messages.nth(1)).toContainText("First answer.")
+  await expect(messages.nth(2)).toContainText("Turn two")
+  await expect(messages.nth(3)).toContainText("Second answer.")
+
+  await page.getByRole("region", { name: "Agent" }).getByRole("button", { name: "New session" }).click()
+  await expect(transcript.locator(".message")).toHaveCount(0)
+
+  await send(page, "Fresh turn")
+  await waitForIdle(page)
+  await expect(transcript.locator(".message")).toHaveCount(2)
+  await expect(transcript.locator(".message").nth(0)).toContainText("Fresh turn")
+  await expect(transcript.locator(".message").nth(1)).toContainText("Fresh answer.")
+  await expect(transcript).not.toContainText("First answer.")
+  await expect(transcript).not.toContainText("Turn one")
+
+  const requests = await recordedRequests()
+  const fresh = requestText(requests.length - 1, requests)
+  expect(fresh).toContain("Fresh turn")
+  expect(fresh).not.toContain("Turn one")
+  expect(fresh).not.toContain("First answer.")
+})

@@ -109,6 +109,10 @@ button.agent-title:hover {
   padding: 12px 12px 16px;
 }
 
+.transcript-session {
+  display: contents;
+}
+
 .transcript-empty {
   margin: auto 0;
   padding: 24px 8px;
@@ -161,7 +165,9 @@ button.agent-title:hover {
 }
 
 .message:hover .message-actions,
-.message:focus-within .message-actions {
+.message:focus-within .message-actions,
+.message-footer:hover .message-actions,
+.message-footer:focus-within .message-actions {
   opacity: 1;
 }
 
@@ -191,8 +197,11 @@ button.agent-title:hover {
   font-size: var(--font-size-small);
 }
 
+.reply-sequence {
+  display: contents;
+}
+
 .reasoning {
-  margin-bottom: 6px;
   color: var(--text-secondary);
   font-size: var(--font-size-small);
 }

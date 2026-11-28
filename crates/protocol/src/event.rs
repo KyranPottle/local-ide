@@ -3,6 +3,21 @@ use ts_rs::TS;
 
 use crate::tool::ToolCall;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DeltaChannel {
+    Text,
+    Reasoning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReplyPart {
+    pub channel: DeltaChannel,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Usage {
@@ -68,6 +83,9 @@ pub enum EventBody {
         text: String,
         /// Never returns to the model
         reasoning: String,
+        /// Chronological display order, empty on events stored before this field
+        #[serde(default)]
+        parts: Vec<ReplyPart>,
         tool_calls: Vec<ToolCall>,
         model: String,
         usage: Option<Usage>,

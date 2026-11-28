@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, Show } from "solid-js"
+import { createEffect, createSignal, on, onCleanup, Show } from "solid-js"
 import { createSessionStore } from "./agent/sessionStore"
 import { AgentPanel } from "./agentPanel/AgentPanel"
 import { COMPOSER_INPUT_ID } from "./agentPanel/Composer"
@@ -49,6 +49,11 @@ export function App() {
 
   const openFolder = () => openPickedDirectory().catch(reportFailure)
 
+  createEffect(on(store.workspace, (open) => {
+    if (open) agent.restoreReview(open).catch(reportFailure)
+    else agent.clearReview()
+  }))
+
   registerCommandShortcuts({
     o: openFolder,
     p: () => setFinderOpen(store.workspace() !== undefined),
@@ -86,6 +91,9 @@ export function App() {
             <IdeLayout
               workspace={workspace}
               onOpenFolder={openFolder}
+              pendingChanges={agent.pendingChanges}
+              onAcceptPath={agent.acceptPath}
+              onDeclinePath={agent.declinePath}
               sidebarTab={{
                 id: "sessions",
                 label: "Sessions",

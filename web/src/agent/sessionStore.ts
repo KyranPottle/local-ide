@@ -5,19 +5,21 @@ import { engineApi, type EngineApi } from "../engine/engineApi"
 import type { ConnectionState, EngineConnection } from "../engine/engineConnection"
 import { readPreference, writePreference } from "../preferences/storedPreference"
 import type { OpenWorkspace } from "../workspace/workspaceStore"
+import { attachmentLabel } from "./attachment"
 import {
   initialSessionState,
   isRunActive,
   reduceServerFrame,
   withConnectionLost,
   withoutSession,
+  withOutgoingMessage,
   withSessionChanged,
   withSessionDetail,
   type SessionState,
 } from "./sessionState"
 import { readRepoRules } from "./repoRules"
 import { WORKSPACE_TOOL_NAMES } from "./toolArguments"
-import { createToolHost, type ChangeApproval } from "./toolHost"
+import { createToolHost, type AcceptResult, type ChangeApproval, type DeclineResult } from "./toolHost"
 import type { WorkspaceSearch } from "./workerSearch"
 
 const MODEL_PREFERENCE_KEY = "local-ide.last-model"
@@ -189,9 +191,26 @@ export function createSessionStore(options: SessionStoreOptions) {
     approval,
     pendingChanges: toolHost.pendingChanges,
     journal: toolHost.journal,
-    approveChange: toolHost.approve,
+    approveChange: toolHost.accept,
     declineChange: toolHost.decline,
     revertChange: toolHost.revert,
+    restoreReview: toolHost.restore,
+    clearReview: toolHost.clear,
+
+    acceptPath(path: string): Promise<AcceptResult> {
+      const pending = toolHost.pendingChanges().filter((change) => change.path === path)
+      const change = pending[pending.length - 1]
+      const missing: AcceptResult = { kind: "unknown_change" }
+      if (!change) return Promise.resolve(missing)
+      return toolHost.accept(change.callId)
+    },
+
+    declinePath(path: string): Promise<DeclineResult> {
+      const change = toolHost.pendingChanges().find((entry) => entry.path === path)
+      const missing: DeclineResult = { kind: "unknown_change" }
+      if (!change) return Promise.resolve(missing)
+      return toolHost.decline(change.callId)
+    },
     refreshModels,
     refreshStatus,
     search,
@@ -217,16 +236,26 @@ export function createSessionStore(options: SessionStoreOptions) {
       const sessionId = current().selectedId
         ?? (await createSession(preferredModel(), preferredMode())).id
       const snapshot = await open.snapshot()
-      sendFrame({
-        type: "run_start",
-        session_id: sessionId,
+      const repoRules = await readRepoRules(open.fileSystem)
+      const previous = structuredClone(current())
+      update(withOutgoingMessage(current(), sessionId, {
         text,
-        attachments: [...attachments],
-        workspace: snapshot,
-        capabilities: WORKSPACE_TOOL_NAMES,
-        repo_rules: await readRepoRules(open.fileSystem),
-      })
-      update({ ...current(), run: { kind: "starting", sessionId } })
+        attachments: attachments.map(attachmentLabel),
+      }))
+      try {
+        sendFrame({
+          type: "run_start",
+          session_id: sessionId,
+          text,
+          attachments: [...attachments],
+          workspace: snapshot,
+          capabilities: WORKSPACE_TOOL_NAMES,
+          repo_rules: repoRules,
+        })
+      } catch (error) {
+        update(previous)
+        throw error
+      }
     },
 
     cancel(): void {

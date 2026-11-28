@@ -78,6 +78,16 @@ function createOpenWorkspace(directory: FileSystemDirectoryHandle) {
       }
     },
 
+    showFile(path: string, text: string): void {
+      if (!findDocument(path)) {
+        setDocuments(documents.length, { path, bufferText: text, baseText: text, diskText: text })
+      }
+      batch(() => {
+        setActiveFilePath(path)
+        setReveal({ path, line: undefined })
+      })
+    },
+
     async openFile(path: string, line?: number): Promise<void> {
       if (!findDocument(path)) {
         const text = await fileSystem.readTextFile(path)

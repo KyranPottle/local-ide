@@ -18,6 +18,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::middleware::{from_fn, from_fn_with_state};
 use inference::{InferenceClient, InferenceError};
+use serde_json::Value;
 use session_store::{SessionStore, StoreError};
 use tokio::net::TcpListener;
 
@@ -56,6 +57,8 @@ struct Engine {
     run_lock: Arc<RunLock>,
     // Correction of the token estimate per model id, kept in memory only
     token_scales: Mutex<HashMap<String, f32>>,
+    // Last prompt sent to each model. A later prompt reuses the slot only when it extends this list
+    prompt_prefixes: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 impl Engine {
@@ -74,6 +77,29 @@ impl Engine {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(model.to_owned(), scale);
     }
+
+    fn note_prompt(&self, model: &str, messages: &Value) -> bool {
+        let Value::Array(next) = messages else {
+            return false;
+        };
+        let mut prefixes = self
+            .prompt_prefixes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let reuse = prefixes
+            .get(model)
+            .is_some_and(|previous| extends_cached_prompt(previous, next));
+        prefixes.insert(model.to_owned(), next.clone());
+        reuse
+    }
+}
+
+fn extends_cached_prompt(previous: &[Value], next: &[Value]) -> bool {
+    next.len() > previous.len()
+        && next
+            .iter()
+            .zip(previous)
+            .all(|(next, previous)| next == previous)
 }
 
 pub async fn serve(
@@ -96,6 +122,7 @@ pub async fn serve(
         inference: InferenceClient::new(config.inference)?,
         run_lock: Arc::default(),
         token_scales: Mutex::default(),
+        prompt_prefixes: Mutex::default(),
     });
     let policy = Arc::new(AccessPolicy {
         allowed_peers: config.allowed_peers,
@@ -121,4 +148,22 @@ fn unix_millis() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::extends_cached_prompt;
+
+    #[test]
+    fn only_a_longer_copy_of_the_same_prefix_extends_the_cache() {
+        let previous = [json!("system"), json!("first")];
+        let extended = [json!("system"), json!("first"), json!("answer")];
+        let fresh = [json!("system"), json!("other")];
+        assert!(extends_cached_prompt(&previous, &extended));
+        assert!(!extends_cached_prompt(&extended, &previous));
+        assert!(!extends_cached_prompt(&previous, &previous));
+        assert!(!extends_cached_prompt(&previous, &fresh));
+    }
 }

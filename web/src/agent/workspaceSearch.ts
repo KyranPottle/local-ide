@@ -19,10 +19,30 @@ export type SearchRequest =
   | { readonly kind: "glob", readonly pattern: string }
   | { readonly kind: "grep", readonly pattern: string, readonly path: string, readonly glob: string | undefined }
 
-async function globSearch(fileSystem: WorkspaceFileSystem, pattern: string): Promise<ToolOutput> {
+export type SearchOverlay = ReadonlyMap<string, string>
+
+async function* searchablePaths(
+  fileSystem: WorkspaceFileSystem,
+  overlay: SearchOverlay,
+): AsyncGenerator<string> {
+  const seen = new Set<string>()
+  for await (const path of fileSystem.walkFiles()) {
+    seen.add(path)
+    yield path
+  }
+  const extra = [...overlay.keys()].filter((path) => !seen.has(path))
+  extra.sort((left, right) => Number(left > right) - Number(left < right))
+  for (const path of extra) yield path
+}
+
+async function globSearch(
+  fileSystem: WorkspaceFileSystem,
+  pattern: string,
+  overlay: SearchOverlay,
+): Promise<ToolOutput> {
   const matches = compileGlob(pattern)
   const paths = []
-  for await (const path of fileSystem.walkFiles()) {
+  for await (const path of searchablePaths(fileSystem, overlay)) {
     if (pathHasControlCharacter(path)) continue
     if (matches(path)) paths.push(path)
   }
@@ -34,9 +54,17 @@ async function globSearch(fileSystem: WorkspaceFileSystem, pattern: string): Pro
   return toolSuccess(shown.join("\n"))
 }
 
-async function* grepCandidates(fileSystem: WorkspaceFileSystem, path: string): AsyncGenerator<string> {
+async function* grepCandidates(
+  fileSystem: WorkspaceFileSystem,
+  path: string,
+  overlay: SearchOverlay,
+): AsyncGenerator<string> {
+  if (path !== ROOT_DIRECTORY && overlay.has(path)) {
+    yield path
+    return
+  }
   if (path === ROOT_DIRECTORY) {
-    yield* fileSystem.walkFiles()
+    yield* searchablePaths(fileSystem, overlay)
     return
   }
   try {
@@ -49,12 +77,18 @@ async function* grepCandidates(fileSystem: WorkspaceFileSystem, path: string): A
     throw error
   }
   const prefix = `${path}/`
-  for await (const candidate of fileSystem.walkFiles()) {
+  for await (const candidate of searchablePaths(fileSystem, overlay)) {
     if (candidate.startsWith(prefix)) yield candidate
   }
 }
 
-async function readSearchableText(fileSystem: WorkspaceFileSystem, path: string): Promise<string | undefined> {
+async function readSearchableText(
+  fileSystem: WorkspaceFileSystem,
+  path: string,
+  overlay: SearchOverlay,
+): Promise<string | undefined> {
+  const current = overlay.get(path)
+  if (current !== undefined) return current
   try {
     return await fileSystem.readTextFile(path)
   } catch (error) {
@@ -66,14 +100,15 @@ async function readSearchableText(fileSystem: WorkspaceFileSystem, path: string)
 async function grepSearch(
   fileSystem: WorkspaceFileSystem,
   request: Extract<SearchRequest, { kind: "grep" }>,
+  overlay: SearchOverlay,
 ): Promise<ToolOutput> {
   const expression = new RegExp(request.pattern)
   const included: PathMatcher = request.glob === undefined ? () => true : compileGlob(request.glob)
   const matches: string[] = []
-  for await (const path of grepCandidates(fileSystem, request.path)) {
+  for await (const path of grepCandidates(fileSystem, request.path, overlay)) {
     if (pathHasControlCharacter(path)) continue
     if (!included(path)) continue
-    const text = await readSearchableText(fileSystem, path)
+    const text = await readSearchableText(fileSystem, path, overlay)
     if (text === undefined) continue
     for (const [index, line] of splitLines(text).entries()) {
       if (!expression.test(line)) continue
@@ -88,13 +123,17 @@ async function grepSearch(
   return toolSuccess(matches.join("\n"))
 }
 
-export async function runSearch(fileSystem: WorkspaceFileSystem, request: SearchRequest): Promise<ToolOutput> {
+export async function runSearch(
+  fileSystem: WorkspaceFileSystem,
+  request: SearchRequest,
+  overlay: SearchOverlay = new Map(),
+): Promise<ToolOutput> {
   try {
     switch (request.kind) {
       case "glob":
-        return await globSearch(fileSystem, request.pattern)
+        return await globSearch(fileSystem, request.pattern, overlay)
       case "grep":
-        return await grepSearch(fileSystem, request)
+        return await grepSearch(fileSystem, request, overlay)
       default: {
         const unhandled: never = request
         return unhandled

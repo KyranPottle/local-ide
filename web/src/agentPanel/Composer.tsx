@@ -1,11 +1,10 @@
 import { createSignal, For, Match, Show, Switch } from "solid-js"
-import { buildAttachment } from "../agent/attachment"
+import { attachmentLabel, buildAttachment } from "../agent/attachment"
 import { Icon } from "../design/Icon"
 import { QuickFileFinder } from "../fileFinder/QuickFileFinder"
 import { reportFailure } from "../layout/failureNotice"
 import type { Attachment, Session } from "../protocol"
 import type { OpenWorkspace } from "../workspace/workspaceStore"
-import { attachmentLabel } from "./transcript"
 
 export const COMPOSER_INPUT_ID = "agent-composer-input"
 

@@ -3,19 +3,42 @@ import type {
   Event,
   ModelInfo,
   RejectReason,
+  ReplyPart,
   RunOutcome,
   ServerFrame,
   Session,
   SessionDetail,
 } from "../protocol"
 
-export type StreamingBuffers = { readonly text: string, readonly reasoning: string }
+export type StreamingBuffers = { readonly parts: readonly ReplyPart[] }
+
+export function appendStreamPart(
+  parts: readonly ReplyPart[],
+  channel: ReplyPart["channel"],
+  text: string,
+): readonly ReplyPart[] {
+  if (text === "") return parts
+  const last = parts.at(-1)
+  if (last !== undefined && last.channel === channel) {
+    return [...parts.slice(0, -1), { channel, text: last.text + text }]
+  }
+  return [...parts, { channel, text }]
+}
+
+export type PendingUser = {
+  readonly text: string
+  readonly attachments: readonly string[]
+}
 
 export type LoadedSession = {
   readonly session: Session
   readonly events: readonly Event[]
   readonly context: ContextReport | null
   readonly streaming: StreamingBuffers
+  // Increases once per reply, so a new reply cannot reuse the previous row
+  readonly replyEpoch: number
+  // Shown until the user event for this send arrives
+  readonly pendingUser: PendingUser | null
   // Child session id for each delegate tool call id
   readonly children: Readonly<Record<string, string>>
 }
@@ -48,7 +71,7 @@ export const initialSessionState: SessionState = {
   engineActiveRun: null,
 }
 
-const emptyStreaming: StreamingBuffers = { text: "", reasoning: "" }
+const emptyStreaming: StreamingBuffers = { parts: [] }
 
 export function modelLabel(models: readonly ModelInfo[], id: string): string {
   return models.find(({ profile }) => profile.id === id)?.profile.label ?? id
@@ -88,8 +111,30 @@ function upsertSession(sessions: readonly Session[], session: Session, insert: b
 function appendEvent(loaded: LoadedSession, event: Event): LoadedSession {
   const lastSeq = loaded.events.at(-1)?.seq ?? 0
   if (event.seq <= lastSeq) return loaded
-  const streaming = event.body.type === "assistant" ? emptyStreaming : loaded.streaming
-  return { ...loaded, events: [...loaded.events, event], streaming }
+  const boundary = event.body.type === "assistant" || event.body.type === "user"
+  const streaming = boundary ? emptyStreaming : loaded.streaming
+  const pendingUser = event.body.type === "user" ? null : loaded.pendingUser
+  return { ...loaded, events: [...loaded.events, event], streaming, pendingUser }
+}
+
+function openReply(loaded: LoadedSession): LoadedSession {
+  return { ...loaded, streaming: emptyStreaming, replyEpoch: loaded.replyEpoch + 1 }
+}
+
+function runTouches(run: RunState, id: string): boolean {
+  if (run.kind === "starting") return run.sessionId === id
+  if (run.kind === "running") return run.sessionId === id || run.streamingSessionId === id
+  return false
+}
+
+export function withOutgoingMessage(state: SessionState, sessionId: string, pending: PendingUser): SessionState {
+  const live = state.run.kind === "running" && state.run.sessionId === sessionId
+  const next = updateLoaded(state, sessionId, (loaded) => ({
+    ...(live ? loaded : openReply(loaded)),
+    pendingUser: pending,
+  }))
+  if (live) return next
+  return { ...next, run: { kind: "starting", sessionId } }
 }
 
 export function withSessionChanged(state: SessionState, session: Session): SessionState {
@@ -98,14 +143,26 @@ export function withSessionChanged(state: SessionState, session: Session): Sessi
   if (session.origin.kind !== "delegate") return next
   const { parent, call_id: callId } = session.origin
   if (!next.loaded[session.id]) {
-    const child: LoadedSession = { session, events: [], context: null, streaming: emptyStreaming, children: {} }
+    const child: LoadedSession = {
+      session,
+      events: [],
+      context: null,
+      streaming: emptyStreaming,
+      replyEpoch: 0,
+      pendingUser: null,
+      children: {},
+    }
     next = { ...next, loaded: { ...next.loaded, [session.id]: child } }
   }
   return updateLoaded(next, parent, (loaded) => ({ ...loaded, children: { ...loaded.children, [callId]: session.id } }))
 }
 
 function finishRun(state: SessionState, sessionId: string, outcome: RunOutcome): SessionState {
-  const cleared = updateLoaded(state, sessionId, (loaded) => ({ ...loaded, streaming: emptyStreaming }))
+  const cleared = updateLoaded(state, sessionId, (loaded) => ({
+    ...loaded,
+    streaming: emptyStreaming,
+    pendingUser: null,
+  }))
   const { run } = cleared
   if (!isRunActive(run)) return cleared
   if (run.sessionId !== sessionId) {
@@ -118,12 +175,14 @@ export function reduceServerFrame(state: SessionState, frame: ServerFrame): Sess
   switch (frame.type) {
     case "run_started": {
       const { run } = state
+      const prepared = run.kind === "starting" && run.sessionId === frame.session_id
+      const next = updateLoaded(state, frame.session_id, (loaded) => (prepared ? loaded : openReply(loaded)))
       // The engine runs one agent at a time, so a start inside a running run is a delegate child
       if (run.kind === "running" && run.sessionId !== frame.session_id) {
-        return { ...state, run: { ...run, streamingSessionId: frame.session_id } }
+        return { ...next, run: { ...run, streamingSessionId: frame.session_id } }
       }
       return {
-        ...state,
+        ...next,
         run: { kind: "running", sessionId: frame.session_id, streamingSessionId: frame.session_id },
         engineActiveRun: frame.session_id,
       }
@@ -133,7 +192,7 @@ export function reduceServerFrame(state: SessionState, frame: ServerFrame): Sess
       const next = run.kind === "running" ? { ...state, run: { ...run, streamingSessionId: frame.session_id } } : state
       return updateLoaded(next, frame.session_id, (loaded) => ({
         ...loaded,
-        streaming: { ...loaded.streaming, [frame.channel]: loaded.streaming[frame.channel] + frame.text },
+        streaming: { parts: appendStreamPart(loaded.streaming.parts, frame.channel, frame.text) },
       }))
     }
     case "event":
@@ -146,7 +205,11 @@ export function reduceServerFrame(state: SessionState, frame: ServerFrame): Sess
       return finishRun(state, frame.session_id, frame.outcome)
     case "rejected": {
       const engineActiveRun = frame.reason.kind === "busy" ? frame.reason.session_id : state.engineActiveRun
-      return { ...state, run: { kind: "rejected", reason: frame.reason }, engineActiveRun }
+      const sessionId = isRunActive(state.run) ? state.run.sessionId : null
+      const next = sessionId === null
+        ? state
+        : updateLoaded(state, sessionId, (loaded) => ({ ...loaded, streaming: emptyStreaming, pendingUser: null }))
+      return { ...next, run: { kind: "rejected", reason: frame.reason }, engineActiveRun }
     }
     case "tool_call":
       return state
@@ -159,12 +222,16 @@ export function reduceServerFrame(state: SessionState, frame: ServerFrame): Sess
 
 export function withSessionDetail(state: SessionState, detail: SessionDetail): SessionState {
   const id = detail.session.id
-  const children = { ...delegateChildren(state.sessions, id), ...state.loaded[id]?.children }
+  const previous = state.loaded[id]
+  const active = runTouches(state.run, id)
+  const children = { ...delegateChildren(state.sessions, id), ...previous?.children }
   const loaded: LoadedSession = {
     session: detail.session,
     events: detail.events,
     context: detail.context,
-    streaming: state.loaded[id]?.streaming ?? emptyStreaming,
+    streaming: active ? previous?.streaming ?? emptyStreaming : emptyStreaming,
+    replyEpoch: previous?.replyEpoch ?? 0,
+    pendingUser: active ? previous?.pendingUser ?? null : null,
     children,
   }
   return { ...state, loaded: { ...state.loaded, [id]: loaded } }

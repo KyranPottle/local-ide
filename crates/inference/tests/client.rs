@@ -42,6 +42,7 @@ fn request() -> ChatRequest {
         max_tokens: 256,
         temperature: None,
         top_p: None,
+        cache_prompt: true,
     }
 }
 

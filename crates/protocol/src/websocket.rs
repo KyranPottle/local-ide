@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::event::{Attachment, Event, WorkspaceSnapshot};
+use crate::event::{Attachment, DeltaChannel, Event, WorkspaceSnapshot};
 use crate::session::{Session, SessionId};
 use crate::tool::{ToolCall, ToolName};
 
@@ -26,14 +26,6 @@ pub enum ClientFrame {
         output: String,
         is_error: bool,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum DeltaChannel {
-    Text,
-    Reasoning,
 }
 
 /// Each field is a count of estimated tokens

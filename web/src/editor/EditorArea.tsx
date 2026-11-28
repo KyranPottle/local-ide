@@ -1,4 +1,5 @@
 import { For, lazy, Show, Suspense } from "solid-js"
+import type { AcceptResult, DeclineResult, FileChange } from "../agent/toolHost"
 import { Icon } from "../design/Icon"
 import { reportFailure } from "../layout/failureNotice"
 import { registerCommandShortcuts } from "../layout/keyboardShortcuts"
@@ -9,6 +10,7 @@ import type { CursorPosition } from "./CodeEditor"
 import "./EditorArea.css"
 
 const CodeEditor = lazy(() => import("./CodeEditor"))
+const ChangeReview = lazy(() => import("./ChangeReview"))
 
 const shortcutHints = [
   ["Find file", "⌘P"],
@@ -32,8 +34,15 @@ function EditorHints() {
   )
 }
 
+function reportReview(result: AcceptResult | DeclineResult): void {
+  if (result.kind === "conflict" || result.kind === "failed") reportFailure(result.message)
+}
+
 export function EditorArea(props: {
   workspace: OpenWorkspace
+  pendingChanges: () => readonly FileChange[]
+  onAcceptPath: (path: string) => Promise<AcceptResult>
+  onDeclinePath: (path: string) => Promise<DeclineResult>
   onCursorChange: (cursor: CursorPosition | undefined) => void
 }) {
   function selectTab(document: EditorDocument): void {
@@ -64,6 +73,23 @@ export function EditorArea(props: {
     Delete: closeTab,
   }
 
+  const reviewFor = (path: string) => {
+    const pending = props.pendingChanges().filter((change) => change.path === path)
+    const first = pending[0]
+    const last = pending[pending.length - 1]
+    if (!first || !last) return undefined
+    return {
+      path,
+      original: first.earlier.kind === "text" ? first.earlier.text : "",
+      modified: last.content,
+    }
+  }
+
+  const tabState = (document: EditorDocument) => {
+    if (documentState(document) !== "saved") return documentState(document)
+    return reviewFor(document.path) ? "review" : "saved"
+  }
+
   return (
     <section class="editor-area" aria-label="Editor">
       <div class="editor-tabs" role="tablist" aria-label="Open files" onKeyDown={moveTabFocus}>
@@ -71,15 +97,23 @@ export function EditorArea(props: {
           {(document) => {
             const name = () => fileName(document.path)
             const active = () => props.workspace.activeFilePath() === document.path
+            const state = () => tabState(document)
+            const label = () => {
+              const current = name()
+              const tab = state()
+              if (tab === "review") return `${current}, unaccepted changes`
+              if (tab === "saved") return current
+              return `${current}, modified`
+            }
             return (
               <div
                 class="editor-tab"
                 role="tab"
                 aria-selected={active()}
-                aria-label={documentState(document) === "saved" ? name() : `${name()}, modified`}
+                aria-label={label()}
                 title={document.path}
                 tabindex={active() ? 0 : -1}
-                data-state={documentState(document)}
+                data-state={state()}
                 onClick={() => selectTab(document)}
                 onAuxClick={(event) => event.button === 1 && closeTab(document)}
                 onKeyDown={(event) => {
@@ -128,9 +162,30 @@ export function EditorArea(props: {
                 </button>
               </div>
             </Show>
-            <Suspense>
-              <CodeEditor workspace={props.workspace} onCursorChange={props.onCursorChange} />
-            </Suspense>
+            <Show
+              when={reviewFor(document().path)}
+              fallback={
+                <Suspense>
+                  <CodeEditor workspace={props.workspace} onCursorChange={props.onCursorChange} />
+                </Suspense>
+              }
+            >
+              {(review) => (
+                <Suspense>
+                  <ChangeReview
+                    path={review().path}
+                    original={review().original}
+                    modified={review().modified}
+                    onAccept={() => {
+                      void props.onAcceptPath(review().path).then(reportReview, reportFailure)
+                    }}
+                    onDecline={() => {
+                      void props.onDeclinePath(review().path).then(reportReview, reportFailure)
+                    }}
+                  />
+                </Suspense>
+              )}
+            </Show>
           </>
         )}
       </Show>

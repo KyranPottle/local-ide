@@ -1,13 +1,17 @@
 import type { SearchWorkerMessage } from "./searchWorker"
 import { toolFailure, type ToolOutput } from "./toolOutput"
-import type { SearchRequest } from "./workspaceSearch"
+import type { SearchOverlay, SearchRequest } from "./workspaceSearch"
 
 const SEARCH_TIME_LIMIT_MILLISECONDS = 10_000
 
-export type WorkspaceSearch = (root: FileSystemDirectoryHandle, request: SearchRequest) => Promise<ToolOutput>
+export type WorkspaceSearch = (
+  root: FileSystemDirectoryHandle,
+  request: SearchRequest,
+  overlay: SearchOverlay,
+) => Promise<ToolOutput>
 
 // A model can send a catastrophic regular expression, and only a worker can be stopped in the middle of a match
-export const workerSearch: WorkspaceSearch = (root, request) =>
+export const workerSearch: WorkspaceSearch = (root, request, overlay) =>
   new Promise((resolve) => {
     const worker = new Worker(new URL("./searchWorker.ts", import.meta.url), { type: "module" })
     const finish = (output: ToolOutput) => {
@@ -21,6 +25,6 @@ export const workerSearch: WorkspaceSearch = (root, request) =>
     )
     worker.onmessage = (event: MessageEvent<ToolOutput>) => finish(event.data)
     worker.onerror = (event) => finish(toolFailure(`error: search failed: ${event.message}`))
-    const message: SearchWorkerMessage = { root, request }
+    const message: SearchWorkerMessage = { root, request, overlay: [...overlay] }
     worker.postMessage(message)
   })

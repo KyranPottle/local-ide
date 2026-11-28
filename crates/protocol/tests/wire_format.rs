@@ -3,8 +3,8 @@ use std::fmt::Debug;
 use protocol::{
     ApiError, Attachment, ClientFrame, CompactionKind, ContextReport, CreateSession, DeltaChannel,
     EngineStatus, Event, EventBody, ForkSession, LineRange, Mode, ModelInfo, ModelProfile,
-    RejectReason, RunOutcome, ServerFrame, Session, SessionDetail, SessionOrigin, ToolCall,
-    ToolCodec, ToolName, UpdateSession, Usage, WorkspaceSnapshot,
+    RejectReason, ReplyPart, RunOutcome, ServerFrame, Session, SessionDetail, SessionOrigin,
+    ToolCall, ToolCodec, ToolName, UpdateSession, Usage, WorkspaceSnapshot,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -177,6 +177,16 @@ fn assistant_event_with_tool_call_and_usage() {
             body: EventBody::Assistant {
                 text: "I read the file first.".to_owned(),
                 reasoning: "The user wants an explanation.".to_owned(),
+                parts: vec![
+                    ReplyPart {
+                        channel: DeltaChannel::Reasoning,
+                        text: "The user wants an explanation.".to_owned(),
+                    },
+                    ReplyPart {
+                        channel: DeltaChannel::Text,
+                        text: "I read the file first.".to_owned(),
+                    },
+                ],
                 tool_calls: vec![read_call()],
                 model: "coder".to_owned(),
                 usage: Some(Usage {
@@ -193,6 +203,10 @@ fn assistant_event_with_tool_call_and_usage() {
                 "type": "assistant",
                 "text": "I read the file first.",
                 "reasoning": "The user wants an explanation.",
+                "parts": [
+                    { "channel": "reasoning", "text": "The user wants an explanation." },
+                    { "channel": "text", "text": "I read the file first." }
+                ],
                 "tool_calls": [
                     {
                         "id": "call_1",
@@ -229,6 +243,7 @@ fn assistant_event_without_usage() {
         &EventBody::Assistant {
             text: "Done.".to_owned(),
             reasoning: String::new(),
+            parts: Vec::new(),
             tool_calls: Vec::new(),
             model: "fast".to_owned(),
             usage: None,
@@ -237,10 +252,37 @@ fn assistant_event_without_usage() {
             "type": "assistant",
             "text": "Done.",
             "reasoning": "",
+            "parts": [],
             "tool_calls": [],
             "model": "fast",
             "usage": null
         }"#,
+    );
+}
+
+#[test]
+fn assistant_event_without_parts_decodes_as_an_empty_list() {
+    let body: EventBody = serde_json::from_str(
+        r#"{
+            "type": "assistant",
+            "text": "Done.",
+            "reasoning": "Earlier thought",
+            "tool_calls": [],
+            "model": "fast",
+            "usage": null
+        }"#,
+    )
+    .expect("old assistant event decodes");
+    assert_eq!(
+        body,
+        EventBody::Assistant {
+            text: "Done.".to_owned(),
+            reasoning: "Earlier thought".to_owned(),
+            parts: Vec::new(),
+            tool_calls: Vec::new(),
+            model: "fast".to_owned(),
+            usage: None,
+        }
     );
 }
 

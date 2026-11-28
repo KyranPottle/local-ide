@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { Event, EventBody, Session } from "../protocol"
-import type { LoadedSession, RunState } from "../agent/sessionState"
+import type { LoadedSession, RunState, StreamingBuffers } from "../agent/sessionState"
 import type { FileChange } from "../agent/toolHost"
 import { buildTranscript, type TranscriptSource } from "./transcript"
 
@@ -28,8 +28,14 @@ const user = (text: string): EventBody => ({
   repo_rules: null,
 })
 
-function loaded(session: Session, eventList: Event[], streaming = { text: "", reasoning: "" }, children = {}): LoadedSession {
-  return { session, events: eventList, context: null, streaming, children }
+function loaded(
+  session: Session,
+  eventList: Event[],
+  streaming: StreamingBuffers = { parts: [] },
+  children = {},
+  replyEpoch = 1,
+): LoadedSession {
+  return { session, events: eventList, context: null, streaming, children, replyEpoch, pendingUser: null }
 }
 
 function source(sessions: LoadedSession[], run: RunState, changes: Partial<TranscriptSource> = {}): TranscriptSource {
@@ -60,6 +66,7 @@ describe("buildTranscript", () => {
         type: "assistant",
         text: "",
         reasoning: "",
+        parts: [],
         model: "coder",
         usage: null,
         tool_calls: [
@@ -73,6 +80,7 @@ describe("buildTranscript", () => {
         type: "assistant",
         text: "Done.",
         reasoning: "",
+        parts: [],
         model: "coder",
         usage: { prompt_tokens: 900, completion_tokens: 12, tokens_per_second: 40 },
         tool_calls: [],
@@ -81,7 +89,7 @@ describe("buildTranscript", () => {
     const items = buildTranscript(source([loaded(root, run)], { kind: "finished", sessionId: "root", outcome: { kind: "complete" } }, { journal: [editChange] }))
     expect(items).toEqual([
       { kind: "user", seq: 1, text: "Fix it", attachments: ["README.md:2-4"] },
-      { kind: "assistant", seq: 2, forkSeq: 4, text: "", reasoning: "", model: "coder", usage: null },
+      { kind: "assistant", seq: 2, forkSeq: 4, text: "", reasoning: "", parts: [], model: "coder", usage: null },
       {
         kind: "tool",
         call: { id: "call-r", name: "read", arguments: { path: "README.md" } },
@@ -102,6 +110,7 @@ describe("buildTranscript", () => {
         forkSeq: 5,
         text: "Done.",
         reasoning: "",
+        parts: [{ channel: "text", text: "Done." }],
         model: "coder",
         usage: { prompt_tokens: 900, completion_tokens: 12, tokens_per_second: 40 },
       },
@@ -112,11 +121,11 @@ describe("buildTranscript", () => {
     const delegateCall = { id: "call-d", name: "delegate", arguments: { task: "Find the tests" } }
     const parent = loaded(
       root,
-      events(user("Plan"), { type: "assistant", text: "", reasoning: "", model: "coder", usage: null, tool_calls: [delegateCall] }),
-      { text: "", reasoning: "" },
+      events(user("Plan"), { type: "assistant", text: "", reasoning: "", parts: [], model: "coder", usage: null, tool_calls: [delegateCall] }),
+      { parts: [] },
       { "call-d": "child" },
     )
-    const child = loaded(childSession, events(user("Find the tests")), { text: "Looking", reasoning: "" })
+    const child = loaded(childSession, events(user("Find the tests")), { parts: [{ channel: "text", text: "Looking" }] })
     const items = buildTranscript(source([parent, child], { kind: "running", sessionId: "root", streamingSessionId: "child" }))
     expect(items.at(-1)).toEqual({
       kind: "delegate",
@@ -129,7 +138,7 @@ describe("buildTranscript", () => {
         running: true,
         items: [
           { kind: "user", seq: 1, text: "Find the tests", attachments: [] },
-          { kind: "reply_in_progress", text: "Looking", reasoning: "" },
+          { kind: "reply_in_progress", parts: [{ channel: "text", text: "Looking" }], epoch: 1 },
         ],
       },
     })
@@ -138,7 +147,7 @@ describe("buildTranscript", () => {
 
   test("a pending change shows its review and a running state", () => {
     const call = { id: "call-e", name: "write", arguments: { path: "notes.md", content: "b\n" } }
-    const session = loaded(root, events(user("Write"), { type: "assistant", text: "", reasoning: "", model: "coder", usage: null, tool_calls: [call] }))
+    const session = loaded(root, events(user("Write"), { type: "assistant", text: "", reasoning: "", parts: [], model: "coder", usage: null, tool_calls: [call] }))
     const items = buildTranscript(source([session], { kind: "running", sessionId: "root", streamingSessionId: "root" }, { pending: [editChange] }))
     expect(items.at(-1)).toEqual({
       kind: "file_change",
@@ -152,11 +161,11 @@ describe("buildTranscript", () => {
   test("a cancelled run keeps the partial text and ends with the outcome", () => {
     const session = loaded(
       root,
-      events(user("Explain"), { type: "assistant", text: "The sum", reasoning: "", model: "coder", usage: null, tool_calls: [] }),
+      events(user("Explain"), { type: "assistant", text: "The sum", reasoning: "", parts: [], model: "coder", usage: null, tool_calls: [] }),
     )
     const items = buildTranscript(source([session], { kind: "finished", sessionId: "root", outcome: { kind: "cancelled" } }))
     expect(items.slice(1)).toEqual([
-      { kind: "assistant", seq: 2, forkSeq: 2, text: "The sum", reasoning: "", model: "coder", usage: null },
+      { kind: "assistant", seq: 2, forkSeq: 2, text: "The sum", reasoning: "", parts: [{ channel: "text", text: "The sum" }], model: "coder", usage: null },
       { kind: "run_ending", ending: { kind: "cancelled" } },
     ])
   })
@@ -180,17 +189,85 @@ describe("buildTranscript", () => {
   })
 
   test("a streaming reply follows the stored events", () => {
-    const session = loaded(root, events(user("Hi")), { text: "Hello", reasoning: "The user greets" })
+    const parts = [
+      { channel: "reasoning" as const, text: "one" },
+      { channel: "text" as const, text: "Hello" },
+      { channel: "reasoning" as const, text: "two" },
+    ]
+    const session = loaded(root, events(user("Hi")), { parts })
     const items = buildTranscript(source([session], { kind: "running", sessionId: "root", streamingSessionId: "root" }))
     expect(items).toEqual([
       { kind: "user", seq: 1, text: "Hi", attachments: [] },
-      { kind: "reply_in_progress", text: "Hello", reasoning: "The user greets" },
+      { kind: "reply_in_progress", parts, epoch: 1 },
+    ])
+  })
+
+  test("stored parts stay in time order and an old reply falls back to reasoning then text", () => {
+    const parts = [
+      { channel: "reasoning" as const, text: "one" },
+      { channel: "text" as const, text: "Hello" },
+      { channel: "reasoning" as const, text: "two" },
+      { channel: "text" as const, text: "Done" },
+    ]
+    const session = loaded(root, events(
+      user("Hi"),
+      {
+        type: "assistant",
+        text: "HelloDone",
+        reasoning: "onetwo",
+        parts,
+        model: "coder",
+        usage: null,
+        tool_calls: [],
+      },
+      {
+        type: "assistant",
+        text: "Answer",
+        reasoning: "Think",
+        parts: [],
+        model: "coder",
+        usage: null,
+        tool_calls: [],
+      },
+    ))
+    const items = buildTranscript(source([session], { kind: "idle" }))
+    expect(items[1]).toMatchObject({ kind: "assistant", parts })
+    expect(items[2]).toMatchObject({
+      kind: "assistant",
+      parts: [
+        { channel: "reasoning", text: "Think" },
+        { channel: "text", text: "Answer" },
+      ],
+    })
+  })
+
+  test("a pending message is placed before the live reply", () => {
+    const session: LoadedSession = {
+      ...loaded(root, events(user("Hi")), { parts: [{ channel: "text", text: "Second" }] }, {}, 2),
+      pendingUser: { text: "Again", attachments: ["a.rs"] },
+    }
+    const items = buildTranscript(source([session], { kind: "starting", sessionId: "root" }))
+    expect(items).toEqual([
+      { kind: "user", seq: 1, text: "Hi", attachments: [] },
+      { kind: "user", seq: 0, text: "Again", attachments: ["a.rs"] },
+      { kind: "reply_in_progress", parts: [{ channel: "text", text: "Second" }], epoch: 2 },
+    ])
+  })
+
+  test("a stored user event hides the matching pending line", () => {
+    const session: LoadedSession = {
+      ...loaded(root, events(user("Again"))),
+      pendingUser: { text: "Again", attachments: [] },
+    }
+    const items = buildTranscript(source([session], { kind: "starting", sessionId: "root" }))
+    expect(items.filter((item) => item.kind === "user")).toEqual([
+      { kind: "user", seq: 1, text: "Again", attachments: [] },
     ])
   })
 
   test("an unanswered call after the run ends is stopped", () => {
     const call = { id: "call-g", name: "glob", arguments: { pattern: "**/*.ts" } }
-    const session = loaded(root, events(user("List"), { type: "assistant", text: "", reasoning: "", model: "coder", usage: null, tool_calls: [call] }))
+    const session = loaded(root, events(user("List"), { type: "assistant", text: "", reasoning: "", parts: [], model: "coder", usage: null, tool_calls: [call] }))
     const items = buildTranscript(source([session], { kind: "idle" }))
     expect(items.at(-1)).toEqual({ kind: "tool", call, argument: "**/*.ts", path: null, state: { kind: "stopped" } })
   })

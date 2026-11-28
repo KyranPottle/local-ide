@@ -1,6 +1,7 @@
 import { type Component, createSignal, For, Show } from "solid-js"
 import { ColorSchemeToggle } from "../design/ColorSchemeToggle"
 import { Icon } from "../design/Icon"
+import type { AcceptResult, DeclineResult, FileChange } from "../agent/toolHost"
 import type { CursorPosition } from "../editor/CodeEditor"
 import { EditorArea } from "../editor/EditorArea"
 import { languageOf } from "../editor/editorLanguages"
@@ -36,7 +37,13 @@ const documentStateLabels: Readonly<Record<DocumentState, string>> = {
   conflict: "Changed on disk",
 }
 
-export function IdeLayout(props: IdeLayoutSlots & { workspace: OpenWorkspace, onOpenFolder: () => void }) {
+export function IdeLayout(props: IdeLayoutSlots & {
+  workspace: OpenWorkspace
+  onOpenFolder: () => void
+  pendingChanges: () => readonly FileChange[]
+  onAcceptPath: (path: string) => Promise<AcceptResult>
+  onDeclinePath: (path: string) => Promise<DeclineResult>
+}) {
   const panels = createPanelLayout()
   const [sidebarTabId, setSidebarTabId] = createSignal(FILES_TAB_ID)
   const [cursor, setCursor] = createSignal<CursorPosition>()
@@ -156,7 +163,13 @@ export function IdeLayout(props: IdeLayoutSlots & { workspace: OpenWorkspace, on
         </aside>
         <Show when={!panels.layout.sidebar.collapsed}>{separator("sidebar", "Resize sidebar", 1)}</Show>
 
-        <EditorArea workspace={props.workspace} onCursorChange={setCursor} />
+        <EditorArea
+          workspace={props.workspace}
+          pendingChanges={props.pendingChanges}
+          onAcceptPath={props.onAcceptPath}
+          onDeclinePath={props.onDeclinePath}
+          onCursorChange={setCursor}
+        />
 
         <Show when={props.rightPanel} keyed>
           {(RightPanel) => (

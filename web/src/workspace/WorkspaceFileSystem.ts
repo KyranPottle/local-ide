@@ -1,4 +1,5 @@
 export const ROOT_DIRECTORY = ""
+export const REVIEW_DIRECTORY_NAME = ".local-ide"
 export const IGNORED_DIRECTORY_NAMES: ReadonlySet<string> = new Set([
   ".git",
   "node_modules",
@@ -8,6 +9,7 @@ export const IGNORED_DIRECTORY_NAMES: ReadonlySet<string> = new Set([
   ".next",
   ".venv",
   "__pycache__",
+  REVIEW_DIRECTORY_NAME,
 ])
 const SNAPSHOT_ENTRY_LIMIT = 60
 const BINARY_PROBE_BYTES = 8000
@@ -173,6 +175,7 @@ export class WorkspaceFileSystem {
   async snapshotEntries(): Promise<string[]> {
     const entries = await this.listDirectory(ROOT_DIRECTORY)
     return entries
+      .filter((entry) => entry.name !== REVIEW_DIRECTORY_NAME)
       .slice(0, SNAPSHOT_ENTRY_LIMIT)
       .map((entry) => (entry.kind === "directory" ? `${entry.name}/` : entry.name))
   }

@@ -140,6 +140,10 @@ Compare the two files and merge the changes by hand.
 Each step writes one log line with a UTC timestamp.
 The host scripts record each completed step.
 A second run skips a recorded step and continues after the last one.
+A second run of the same version also skips the file install.
+The guest `VERSION` file is the only content check.
+A new web build at the same version does not replace the guest files.
+Change the version, or copy the binary and the web build by hand.
 
 Run the container test from the repository root when you change a host script.
 

@@ -90,6 +90,7 @@ fn plain_request(
         max_tokens,
         temperature: profile.temperature,
         top_p: profile.top_p,
+        cache_prompt: false,
     })
 }
 
@@ -371,6 +372,7 @@ pub(super) async fn run_edit_task(
         session.append(EventBody::Assistant {
             text: reply.text.clone(),
             reasoning: String::new(),
+            parts: Vec::new(),
             tool_calls: reply
                 .tool_calls
                 .iter()

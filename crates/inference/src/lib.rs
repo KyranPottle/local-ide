@@ -55,6 +55,8 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f32>,
+    // llama.cpp continues the previous slot when this is set for a prompt that does not extend it
+    pub cache_prompt: bool,
 }
 
 #[derive(Serialize)]
@@ -63,7 +65,6 @@ struct RequestBody {
     request: ChatRequest,
     stream: bool,
     stream_options: StreamOptions,
-    cache_prompt: bool,
 }
 
 #[derive(Serialize)]
@@ -286,7 +287,6 @@ impl InferenceClient {
             stream_options: StreamOptions {
                 include_usage: true,
             },
-            cache_prompt: true,
         };
         let state = ChatStream {
             phase: Phase::Connect(

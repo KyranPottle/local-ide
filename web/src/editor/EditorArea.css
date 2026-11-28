@@ -64,6 +64,10 @@
   visibility: hidden;
 }
 
+.editor-tab[data-state="review"] .editor-tab-close::before {
+  background: var(--accent);
+}
+
 .editor-tab:not([data-state="saved"], :hover) .editor-tab-close .icon {
   display: none;
 }
@@ -91,6 +95,55 @@
 .code-editor {
   flex: 1;
   min-height: 0;
+}
+
+.change-review {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.change-review-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
+}
+
+.change-review-bar span {
+  flex: 1;
+}
+
+.change-review-editor {
+  flex: 1;
+  min-height: 0;
+}
+
+.change-review-editor .cm-editor {
+  height: 100%;
+}
+
+.change-review-editor .cm-deletedChunk {
+  background: var(--diff-removed-surface);
+}
+
+.change-review-editor .cm-insertedLine {
+  background: var(--diff-added-surface);
+  text-decoration: none;
+}
+
+.change-review-editor .cm-changedLineGutter {
+  background: var(--diff-added);
+}
+
+.change-review-editor .cm-deletedLineGutter {
+  background: var(--diff-removed);
 }
 
 .editor-hints {

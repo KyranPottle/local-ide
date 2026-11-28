@@ -42,6 +42,7 @@ fn assistant(text: &str) -> EventBody {
     EventBody::Assistant {
         text: text.to_owned(),
         reasoning: "hidden thought".to_owned(),
+        parts: Vec::new(),
         tool_calls: Vec::new(),
         model: "coder".to_owned(),
         usage: None,

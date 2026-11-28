@@ -11,8 +11,8 @@ use prompt::{
 };
 use protocol::{
     Attachment, CompactionKind, DeltaChannel, Event, EventBody, ModelProfile,
-    RULES_CHARACTER_LIMIT, RunOutcome, ServerFrame, Session, SessionId, SessionOrigin, ToolCall,
-    ToolName, Usage, WorkspaceSnapshot, rules_text,
+    RULES_CHARACTER_LIMIT, ReplyPart, RunOutcome, ServerFrame, Session, SessionId, SessionOrigin,
+    ToolCall, ToolName, Usage, WorkspaceSnapshot, rules_text,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -211,9 +211,72 @@ impl ToolOutput {
 
 struct Reply {
     text: String,
-    reasoning: String,
+    parts: Vec<ReplyPart>,
     native_calls: Vec<NativeToolCall>,
     usage: Option<Usage>,
+}
+
+fn append_part(parts: &mut Vec<ReplyPart>, channel: DeltaChannel, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = parts.last_mut()
+        && last.channel == channel
+    {
+        last.text.push_str(text);
+        return;
+    }
+    parts.push(ReplyPart {
+        channel,
+        text: text.to_owned(),
+    });
+}
+
+fn joined_channel(parts: &[ReplyPart], channel: DeltaChannel) -> String {
+    parts
+        .iter()
+        .filter(|part| part.channel == channel)
+        .map(|part| part.text.as_str())
+        .collect()
+}
+
+// Visible text drops tool markup and outer space. Part order stays
+fn fit_visible_text(parts: &mut Vec<ReplyPart>, visible: &str) {
+    let streamed = joined_channel(parts, DeltaChannel::Text);
+    if streamed.trim() == visible {
+        let leading = streamed.len() - streamed.trim_start().len();
+        let trailing = streamed.len() - streamed.trim_end().len();
+        trim_text_edges(parts, leading, trailing);
+        return;
+    }
+    parts.retain(|part| part.channel == DeltaChannel::Reasoning);
+    if !visible.is_empty() {
+        parts.push(ReplyPart {
+            channel: DeltaChannel::Text,
+            text: visible.to_owned(),
+        });
+    }
+}
+
+fn trim_text_edges(parts: &mut Vec<ReplyPart>, mut leading: usize, mut trailing: usize) {
+    for part in parts.iter_mut() {
+        if leading == 0 || part.channel != DeltaChannel::Text {
+            continue;
+        }
+        let take = leading.min(part.text.len());
+        part.text.replace_range(..take, "");
+        leading -= take;
+    }
+    for part in parts.iter_mut().rev() {
+        if trailing == 0 || part.channel != DeltaChannel::Text {
+            continue;
+        }
+        let take = trailing.min(part.text.len());
+        let end = part.text.len() - take;
+        part.text.replace_range(end.., "");
+        trailing -= take;
+    }
+    parts.retain(|part| !part.text.is_empty());
 }
 
 // Characters left of one model reply, visible and reasoning text together
@@ -245,7 +308,7 @@ impl ReplyBudget {
 #[derive(Default)]
 struct PartialReply {
     visible: String,
-    reasoning: String,
+    parts: Vec<ReplyPart>,
 }
 
 #[derive(Deserialize)]
@@ -405,8 +468,9 @@ impl Run {
             report: rendered.report.clone(),
         })
         .await?;
-        let request =
+        let mut request =
             chat_request(&profile, &rendered).map_err(|error| Halt::Failed(error.to_string()))?;
+        request.cache_prompt = self.engine.note_prompt(&profile.id, &request.messages);
         let reply = self.reply(&session.id, &profile, request).await?;
         let prompt_tokens = reply.usage.as_ref().map_or(0, |usage| usage.prompt_tokens);
         self.engine.set_token_scale(
@@ -435,11 +499,14 @@ impl Run {
             .chain(failed_calls.iter().map(|(call, _)| call))
             .cloned()
             .collect();
+        let mut parts = reply.parts;
+        fit_visible_text(&mut parts, &parsed.text);
         self.record(
             &session.id,
             EventBody::Assistant {
                 text: parsed.text.clone(),
-                reasoning: reply.reasoning,
+                reasoning: joined_channel(&parts, DeltaChannel::Reasoning),
+                parts,
                 tool_calls: recorded_calls,
                 model: profile.id.clone(),
                 usage: reply.usage,
@@ -596,13 +663,16 @@ impl Run {
         profile: &ModelProfile,
         messages: &[ChatMessage],
     ) -> Result<String, Halt> {
+        let messages = wire_value(messages)?;
+        let cache_prompt = self.engine.note_prompt(&profile.id, &messages);
         let request = ChatRequest {
             model: profile.id.clone(),
-            messages: wire_value(messages)?,
+            messages,
             tools: None,
             max_tokens: profile.reply_reserve.min(SUMMARY_MAX_TOKENS),
             temperature: profile.temperature,
             top_p: profile.top_p,
+            cache_prompt,
         };
         let mut budget = ReplyBudget::new(profile);
         let mut stream = pin!(self.engine.inference.chat(request));
@@ -648,8 +718,9 @@ impl Run {
             return result;
         }
         let body = EventBody::Assistant {
-            text: partial.visible,
-            reasoning: partial.reasoning,
+            text: partial.visible.clone(),
+            reasoning: joined_channel(&partial.parts, DeltaChannel::Reasoning),
+            parts: partial.parts.clone(),
             tool_calls: Vec::new(),
             model: profile.id.clone(),
             usage: None,
@@ -679,7 +750,6 @@ impl Run {
         let mut stream = pin!(self.engine.inference.chat(request));
         let mut budget = ReplyBudget::new(profile);
         let mut splitter = StreamSplitter::new(profile.tool_codec);
-        let mut native_reasoning = String::new();
         loop {
             let item = tokio::select! {
                 biased;
@@ -693,7 +763,6 @@ impl Run {
                 }
                 Some(Ok(ChatChunk::Reasoning(delta))) => {
                     budget.charge(&delta)?;
-                    native_reasoning.push_str(&delta);
                     vec![prompt::StreamSegment {
                         channel: DeltaChannel::Reasoning,
                         text: delta,
@@ -703,7 +772,7 @@ impl Run {
                     let split = splitter.finish();
                     return Ok(Reply {
                         text: split.text,
-                        reasoning: native_reasoning + &split.reasoning,
+                        parts: std::mem::take(&mut partial.parts),
                         native_calls: completion.tool_calls,
                         usage: completion.usage,
                     });
@@ -716,9 +785,9 @@ impl Run {
                 }
             };
             for segment in segments {
-                match segment.channel {
-                    DeltaChannel::Text => partial.visible.push_str(&segment.text),
-                    DeltaChannel::Reasoning => partial.reasoning.push_str(&segment.text),
+                append_part(&mut partial.parts, segment.channel, &segment.text);
+                if segment.channel == DeltaChannel::Text {
+                    partial.visible.push_str(&segment.text);
                 }
                 self.send(ServerFrame::Delta {
                     session_id: session_id.to_owned(),
@@ -889,6 +958,7 @@ pub(crate) fn chat_request(
         max_tokens: profile.reply_reserve,
         temperature: profile.temperature,
         top_p: profile.top_p,
+        cache_prompt: false,
     })
 }
 
@@ -946,4 +1016,64 @@ pub(crate) fn problem_calls(
             (call, problem)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod part_tests {
+    use super::{append_part, fit_visible_text};
+    use protocol::{DeltaChannel, ReplyPart};
+
+    fn part(channel: DeltaChannel, text: &str) -> ReplyPart {
+        ReplyPart {
+            channel,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn adjacent_text_of_one_channel_stays_one_part() {
+        let mut parts = Vec::new();
+        append_part(&mut parts, DeltaChannel::Reasoning, "A");
+        append_part(&mut parts, DeltaChannel::Reasoning, "B");
+        append_part(&mut parts, DeltaChannel::Text, "Hi");
+        append_part(&mut parts, DeltaChannel::Reasoning, "C");
+        assert_eq!(
+            parts,
+            [
+                part(DeltaChannel::Reasoning, "AB"),
+                part(DeltaChannel::Text, "Hi"),
+                part(DeltaChannel::Reasoning, "C"),
+            ]
+        );
+    }
+
+    #[test]
+    fn visible_text_trim_keeps_the_part_order() {
+        let mut parts = vec![
+            part(DeltaChannel::Reasoning, "one"),
+            part(DeltaChannel::Text, "\nHello\n"),
+            part(DeltaChannel::Reasoning, "two"),
+            part(DeltaChannel::Text, "\nDone\n"),
+        ];
+        fit_visible_text(&mut parts, "Hello\n\nDone");
+        assert_eq!(
+            parts,
+            [
+                part(DeltaChannel::Reasoning, "one"),
+                part(DeltaChannel::Text, "Hello\n"),
+                part(DeltaChannel::Reasoning, "two"),
+                part(DeltaChannel::Text, "\nDone"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_visible_reply_drops_text_parts() {
+        let mut parts = vec![
+            part(DeltaChannel::Reasoning, "plan"),
+            part(DeltaChannel::Text, "{\"name\":\"read\"}"),
+        ];
+        fit_visible_text(&mut parts, "");
+        assert_eq!(parts, [part(DeltaChannel::Reasoning, "plan")]);
+    }
 }

@@ -4,6 +4,10 @@ import { splitLines } from "./textLines"
 
 const ATTACHMENT_LINE_LIMIT = 400
 
+export function attachmentLabel({ path, lines }: Attachment): string {
+  return lines === null ? path : `${path}:${lines.first}-${lines.last}`
+}
+
 export async function buildAttachment(
   fileSystem: WorkspaceFileSystem,
   path: string,

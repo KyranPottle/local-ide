@@ -4,6 +4,7 @@ import {
   initialSessionState,
   reduceServerFrame,
   withConnectionLost,
+  withOutgoingMessage,
   withSessionDetail,
   type SessionState,
 } from "./sessionState"
@@ -39,7 +40,7 @@ const userEvent: Event = {
 const assistantEvent: Event = {
   seq: 2,
   at: 1100,
-  body: { type: "assistant", text: "Done.", reasoning: "think", tool_calls: [], model: "coder", usage: null },
+  body: { type: "assistant", text: "Done.", reasoning: "think", parts: [], tool_calls: [], model: "coder", usage: null },
 }
 
 const detail: SessionDetail = { session: root, events: [userEvent], context: report }
@@ -61,7 +62,12 @@ describe("reduceServerFrame", () => {
       { type: "delta", session_id: "root", channel: "text", text: "Do" },
       { type: "delta", session_id: "root", channel: "text", text: "ne." },
     ])
-    expect(streaming.loaded.root?.streaming).toEqual({ text: "Done.", reasoning: "think" })
+    expect(streaming.loaded.root?.streaming).toEqual({
+      parts: [
+        { channel: "reasoning", text: "think" },
+        { channel: "text", text: "Done." },
+      ],
+    })
     expect(streaming.loaded.root?.context?.total).toBe(650)
 
     const finished = reduce(streaming, [
@@ -70,7 +76,7 @@ describe("reduceServerFrame", () => {
       { type: "run_finished", session_id: "root", outcome: { kind: "complete" } },
     ])
     expect(finished.loaded.root?.events).toEqual([userEvent, assistantEvent])
-    expect(finished.loaded.root?.streaming).toEqual({ text: "", reasoning: "" })
+    expect(finished.loaded.root?.streaming).toEqual({ parts: [] })
     expect(finished.loaded.root?.session.title).toBe("Parser fix")
     expect(finished.sessions.map((session) => session.title)).toEqual(["Parser fix"])
     expect(finished.run).toEqual({ kind: "finished", sessionId: "root", outcome: { kind: "complete" } })
@@ -85,7 +91,7 @@ describe("reduceServerFrame", () => {
       { type: "delta", session_id: "child", channel: "text", text: "Look" },
     ])
     expect(state.loaded.root?.children).toEqual({ "call-9": "child" })
-    expect(state.loaded.child?.streaming.text).toBe("Look")
+    expect(state.loaded.child?.streaming.parts).toEqual([{ channel: "text", text: "Look" }])
     expect(state.run).toEqual({ kind: "running", sessionId: "root", streamingSessionId: "child" })
 
     const afterChild = reduce(state, [
@@ -93,7 +99,7 @@ describe("reduceServerFrame", () => {
       { type: "run_finished", session_id: "child", outcome: { kind: "complete" } },
     ])
     expect(afterChild.loaded.child?.events).toEqual([childEvent])
-    expect(afterChild.loaded.child?.streaming.text).toBe("")
+    expect(afterChild.loaded.child?.streaming.parts).toEqual([])
     expect(afterChild.run).toEqual({ kind: "running", sessionId: "root", streamingSessionId: "root" })
     expect(afterChild.loaded.root?.events).toEqual([userEvent])
   })
@@ -119,7 +125,7 @@ describe("reduceServerFrame", () => {
       { type: "run_finished", session_id: "root", outcome: { kind: "cancelled" } },
     ])
     expect(state.run).toEqual({ kind: "finished", sessionId: "root", outcome: { kind: "cancelled" } })
-    expect(state.loaded.root?.streaming).toEqual({ text: "", reasoning: "" })
+    expect(state.loaded.root?.streaming).toEqual({ parts: [] })
   })
 
   test("a rejection", () => {
@@ -154,6 +160,87 @@ describe("reduceServerFrame", () => {
     const state = reduce({ ...initialSessionState, searchText: "parser" }, [{ type: "session_changed", session: root }])
     expect(state.sessions).toEqual([])
   })
+})
+
+test("a channel change starts a new part", () => {
+  const state = reduce(loadedRoot, [
+    { type: "run_started", session_id: "root" },
+    { type: "delta", session_id: "root", channel: "reasoning", text: "one" },
+    { type: "delta", session_id: "root", channel: "text", text: "Hello" },
+    { type: "delta", session_id: "root", channel: "reasoning", text: "two" },
+    { type: "delta", session_id: "root", channel: "text", text: "Done" },
+  ])
+  expect(state.loaded.root?.streaming.parts).toEqual([
+    { channel: "reasoning", text: "one" },
+    { channel: "text", text: "Hello" },
+    { channel: "reasoning", text: "two" },
+    { channel: "text", text: "Done" },
+  ])
+})
+
+test("a new run clears the previous reply text", () => {
+  const stale: SessionState = {
+    ...loadedRoot,
+    loaded: {
+      root: {
+        ...loadedRoot.loaded.root!,
+        streaming: { parts: [{ channel: "text", text: "Old reply" }, { channel: "reasoning", text: "old" }] },
+        replyEpoch: 4,
+      },
+    },
+  }
+  const state = reduce(stale, [
+    { type: "run_started", session_id: "root" },
+    { type: "delta", session_id: "root", channel: "text", text: "New" },
+  ])
+  expect(state.loaded.root?.streaming).toEqual({ parts: [{ channel: "text", text: "New" }] })
+  expect(state.loaded.root?.replyEpoch).toBe(5)
+})
+
+test("an outgoing message replaces the live reply and the user event clears it", () => {
+  const dirty: SessionState = {
+    ...loadedRoot,
+    loaded: {
+      root: { ...loadedRoot.loaded.root!, streaming: { parts: [{ channel: "text", text: "Old" }] }, replyEpoch: 2 },
+    },
+  }
+  const next = withOutgoingMessage(dirty, "root", { text: "Next", attachments: ["a.rs"] })
+  expect(next.run).toEqual({ kind: "starting", sessionId: "root" })
+  expect(next.loaded.root?.streaming).toEqual({ parts: [] })
+  expect(next.loaded.root?.pendingUser).toEqual({ text: "Next", attachments: ["a.rs"] })
+  expect(next.loaded.root?.replyEpoch).toBe(3)
+
+  const cleared = reduce(next, [{
+    type: "event",
+    session_id: "root",
+    event: {
+      seq: 2,
+      at: 2,
+      body: { type: "user", text: "Next", attachments: [], workspace: null, system_rules: null, repo_rules: null },
+    },
+  }])
+  expect(cleared.loaded.root?.pendingUser).toBeNull()
+  expect(cleared.loaded.root?.streaming).toEqual({ parts: [] })
+})
+
+test("a detail load keeps an open reply and drops a finished one", () => {
+  const live = withOutgoingMessage(loadedRoot, "root", { text: "Hi", attachments: [] })
+  const kept = withSessionDetail(live, { ...detail, events: [] })
+  expect(kept.loaded.root?.pendingUser?.text).toBe("Hi")
+  expect(kept.loaded.root?.replyEpoch).toBe(live.loaded.root?.replyEpoch)
+
+  const idle = withSessionDetail({
+    ...loadedRoot,
+    loaded: {
+      root: {
+        ...loadedRoot.loaded.root!,
+        streaming: { parts: [{ channel: "text", text: "stale" }] },
+        pendingUser: { text: "x", attachments: [] },
+      },
+    },
+  }, detail)
+  expect(idle.loaded.root?.streaming).toEqual({ parts: [] })
+  expect(idle.loaded.root?.pendingUser).toBeNull()
 })
 
 test("a connection loss ends the run", () => {

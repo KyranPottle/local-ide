@@ -68,6 +68,7 @@ test.describe.serial("agent panel", () => {
     await page.screenshot({ path: `${screenshotDirectory}agent-light.png` })
     await setColorScheme(page, "dark")
 
+    await page.getByRole("region", { name: "Editor" }).getByRole("button", { name: "Accept" }).click()
     await transcript.getByRole("button", { name: "Revert" }).click()
     await expect(transcript.getByRole("status").filter({ hasText: "Reverted" })).toBeVisible()
     await expect(editor).toContainText("minutes: 20, done: true")

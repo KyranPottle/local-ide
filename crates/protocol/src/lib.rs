@@ -7,13 +7,12 @@ mod tool;
 mod websocket;
 
 pub use event::{
-    Attachment, CompactionKind, Event, EventBody, LineRange, Usage, WorkspaceSnapshot,
+    Attachment, CompactionKind, DeltaChannel, Event, EventBody, LineRange, ReplyPart, Usage,
+    WorkspaceSnapshot,
 };
 pub use http::{ApiError, CreateSession, EngineStatus, ForkSession, SessionDetail, UpdateSession};
 pub use model::{ModelInfo, ModelProfile, ToolCodec};
 pub use rules::{RULES_CHARACTER_LIMIT, RulesTooLong, rules_text};
 pub use session::{Mode, Session, SessionId, SessionOrigin};
 pub use tool::{ToolCall, ToolName};
-pub use websocket::{
-    ClientFrame, ContextReport, DeltaChannel, RejectReason, RunOutcome, ServerFrame,
-};
+pub use websocket::{ClientFrame, ContextReport, RejectReason, RunOutcome, ServerFrame};

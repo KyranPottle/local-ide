@@ -1,6 +1,6 @@
 use protocol::{
-    Attachment, CompactionKind, Event, EventBody, Mode, ModelProfile, ToolCall, ToolCodec,
-    ToolName, WorkspaceSnapshot,
+    Attachment, CompactionKind, DeltaChannel, Event, EventBody, Mode, ModelProfile, ReplyPart,
+    ToolCall, ToolCodec, ToolName, WorkspaceSnapshot,
 };
 use serde_json::Value;
 
@@ -131,6 +131,10 @@ pub(crate) fn assistant(seq: u32, text: &str, tool_calls: Vec<ToolCall>) -> Even
         EventBody::Assistant {
             text: text.to_owned(),
             reasoning: "reasoning that the model must not see again".to_owned(),
+            parts: vec![ReplyPart {
+                channel: DeltaChannel::Reasoning,
+                text: "segment that the model must not see".to_owned(),
+            }],
             tool_calls,
             model: "test-model".to_owned(),
             usage: None,

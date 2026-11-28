@@ -106,8 +106,16 @@ export function AgentPanel(props: { store: SessionStore, workspace: OpenWorkspac
       if (id !== null) store.fork(id, seq).catch(reportFailure)
     },
     revert: store.revertChange,
-    approve: store.approveChange,
-    decline: store.declineChange,
+    approve: (callId) => {
+      void store.approveChange(callId).then((result) => {
+        if (result.kind === "conflict" || result.kind === "failed") reportFailure(result.message)
+      }, reportFailure)
+    },
+    decline: (callId) => {
+      void store.declineChange(callId).then((result) => {
+        if (result.kind === "failed") reportFailure(result.message)
+      }, reportFailure)
+    },
     continueRun: () => store.sendMessage("Continue.").catch(reportFailure),
   }
 
@@ -186,7 +194,8 @@ export function AgentPanel(props: { store: SessionStore, workspace: OpenWorkspac
         >
           <div ref={content} class="transcript-content">
             <Show
-              when={items().length > 0}
+              when={store.state.selectedId && items().length > 0 ? store.state.selectedId : undefined}
+              keyed
               fallback={
                 <div class="transcript-empty">
                   <p>The agent can read, search, and edit the files in {props.workspace.name}.</p>
@@ -194,9 +203,13 @@ export function AgentPanel(props: { store: SessionStore, workspace: OpenWorkspac
                 </div>
               }
             >
-              <TranscriptActionsContext.Provider value={actions}>
-                <TranscriptList items={items()} nested={false} />
-              </TranscriptActionsContext.Provider>
+              {(sessionId) => (
+                <div class="transcript-session" data-session={sessionId}>
+                  <TranscriptActionsContext.Provider value={actions}>
+                    <TranscriptList items={items()} nested={false} />
+                  </TranscriptActionsContext.Provider>
+                </div>
+              )}
             </Show>
           </div>
         </div>

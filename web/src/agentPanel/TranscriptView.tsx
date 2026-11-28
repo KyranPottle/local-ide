@@ -7,7 +7,8 @@ import { formatTokenCount } from "../toolbar/contextMeter"
 import { CopyButton } from "./CopyButton"
 import { diffRows } from "./diffRows"
 import { MarkdownView } from "./MarkdownView"
-import type { ChangeReview, RunEnding, ToolState, TranscriptItem } from "./transcript"
+import type { ReplyPart } from "../protocol"
+import { transcriptItemKey, type ChangeReview, type RunEnding, type ToolState, type TranscriptItem } from "./transcript"
 import { useTranscriptActions } from "./transcriptActions"
 
 type ItemOf<Kind extends TranscriptItem["kind"]> = Extract<TranscriptItem, { kind: Kind }>
@@ -236,7 +237,7 @@ function UserMessage(props: ItemProps<"user">) {
           </ul>
         </Show>
       </div>
-      <Show when={!props.nested}>
+      <Show when={!props.nested && props.item.seq > 0}>
         <div class="message-actions">
           <button
             class="icon-button icon-button-small"
@@ -254,13 +255,52 @@ function UserMessage(props: ItemProps<"user">) {
   )
 }
 
-function Reasoning(props: { text: string, open: boolean }) {
+function ReplyPartView(props: { part: ReplyPart, live: boolean, footer?: JSX.Element }) {
   return (
-    <Show when={props.text}>
-      <details class="reasoning" open={props.open}>
-        <summary>Thought</summary>
-        <p class="reasoning-text">{props.text}</p>
-      </details>
+    <Show
+      when={props.part.channel === "text"}
+      fallback={
+        <details class="reasoning" open={props.live} aria-busy={props.live || undefined}>
+          <summary>Thought</summary>
+          <p class="reasoning-text">{props.part.text}</p>
+        </details>
+      }
+    >
+      <div class="message message-assistant" aria-busy={props.live || undefined}>
+        <MarkdownView text={props.part.text} />
+        {props.footer}
+      </div>
+    </Show>
+  )
+}
+
+function ReplySequence(props: { parts: readonly ReplyPart[], live: boolean, footer?: JSX.Element }) {
+  const lastTextIndex = () => {
+    let index = -1
+    props.parts.forEach((part, position) => {
+      if (part.channel === "text") index = position
+    })
+    return index
+  }
+  return (
+    <Show when={props.parts.length > 0 || props.live}>
+      <div class="reply-sequence">
+        <Index each={props.parts}>
+          {(part, index) => (
+            <ReplyPartView
+              part={part()}
+              live={props.live}
+              footer={index === lastTextIndex() ? props.footer : undefined}
+            />
+          )}
+        </Index>
+        <Show when={props.live && lastTextIndex() === -1}>
+          <span class="reply-waiting" role="status">Working</span>
+        </Show>
+        <Show when={props.footer && lastTextIndex() === -1}>
+          <div class="message message-assistant">{props.footer}</div>
+        </Show>
+      </div>
     </Show>
   )
 }
@@ -277,41 +317,36 @@ function AssistantMessage(props: ItemProps<"assistant">) {
   const actions = useTranscriptActions()
   // A turn with only tool calls shows as its tool rows
   return (
-    <Show when={props.item.text || props.item.reasoning}>
-      <div class="message message-assistant">
-        <Reasoning text={props.item.reasoning} open={false} />
-        <Show when={props.item.text}>{(text) => <MarkdownView text={text()} />}</Show>
-        <div class="message-footer">
-          <span class="message-usage">{usageLine(props.item, actions.modelLabel(props.item.model))}</span>
-          <Show when={!props.nested}>
-            <div class="message-actions">
-              <button
-                class="icon-button icon-button-small"
-                type="button"
-                aria-label="Fork from here"
-                title="Fork from here"
-                onClick={() => actions.forkThrough(props.item.forkSeq)}
-              >
-                <Icon name="fork" />
-              </button>
-              <CopyButton text={props.item.text} label="Copy" />
-            </div>
-          </Show>
-        </div>
-      </div>
+    <Show when={props.item.parts.length > 0}>
+      <ReplySequence
+        parts={props.item.parts}
+        live={false}
+        footer={
+          <div class="message-footer">
+            <span class="message-usage">{usageLine(props.item, actions.modelLabel(props.item.model))}</span>
+            <Show when={!props.nested}>
+              <div class="message-actions">
+                <button
+                  class="icon-button icon-button-small"
+                  type="button"
+                  aria-label="Fork from here"
+                  title="Fork from here"
+                  onClick={() => actions.forkThrough(props.item.forkSeq)}
+                >
+                  <Icon name="fork" />
+                </button>
+                <CopyButton text={props.item.text} label="Copy" />
+              </div>
+            </Show>
+          </div>
+        }
+      />
     </Show>
   )
 }
 
 function ReplyInProgress(props: ItemProps<"reply_in_progress">) {
-  return (
-    <div class="message message-assistant" aria-busy="true">
-      <Reasoning text={props.item.reasoning} open />
-      <Show when={props.item.text} fallback={<span class="reply-waiting" role="status">Working</span>}>
-        {(text) => <MarkdownView text={text()} />}
-      </Show>
-    </div>
-  )
+  return <ReplySequence parts={props.item.parts} live />
 }
 
 function ModelSwitchMarker(props: ItemProps<"model_switch">) {
@@ -372,13 +407,37 @@ const itemViews: { readonly [Kind in TranscriptItem["kind"]]: Component<ItemProp
   run_ending: RunEndingLine,
 }
 
-export function TranscriptList(props: { items: readonly TranscriptItem[], nested: boolean }): JSX.Element {
+function rowsByKey(items: readonly TranscriptItem[]): Record<string, TranscriptItem> {
+  const rows: Record<string, TranscriptItem> = {}
+  items.forEach((item, index) => {
+    rows[transcriptItemKey(item, index)] = item
+  })
+  return rows
+}
+
+function TranscriptRow(props: { item: () => TranscriptItem | undefined, nested: boolean }) {
   return (
-    <Index each={props.items}>
+    <Show when={props.item()}>
       {(item) => (
         // The table type pairs each kind with its view, which the index lookup cannot express
-        <Dynamic component={itemViews[item().kind] as Component<ItemProps<TranscriptItem["kind"]>>} item={item()} nested={props.nested} />
+        <Dynamic
+          component={itemViews[item().kind] as Component<ItemProps<TranscriptItem["kind"]>>}
+          item={item()}
+          nested={props.nested}
+        />
       )}
-    </Index>
+    </Show>
+  )
+}
+
+export function TranscriptList(props: { items: readonly TranscriptItem[], nested: boolean }): JSX.Element {
+  const view = createMemo(() => ({
+    keys: props.items.map((item, index) => transcriptItemKey(item, index)),
+    rows: rowsByKey(props.items),
+  }))
+  return (
+    <For each={view().keys}>
+      {(key) => <TranscriptRow item={() => view().rows[key]} nested={props.nested} />}
+    </For>
   )
 }

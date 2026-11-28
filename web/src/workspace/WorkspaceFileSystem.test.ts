@@ -218,6 +218,7 @@ describe("walkFiles", () => {
       ".next": { "cache.json": "" },
       ".venv": { "pyvenv.cfg": "" },
       __pycache__: { "main.pyc": "" },
+      ".local-ide": { "unaccepted-changes.json": "" },
       packages: {
         core: { "lib.rs": "", target: { "core.rlib": "" }, node_modules: { "dep.js": "" } },
       },
@@ -234,6 +235,12 @@ describe("snapshotEntries", () => {
     const fileSystem = workspace({ "README.md": "", src: {}, "Cargo.toml": "", crates: {} })
 
     expect(await fileSystem.snapshotEntries()).toEqual(["crates/", "src/", "Cargo.toml", "README.md"])
+  })
+
+  test("omits the review directory", async () => {
+    const fileSystem = workspace({ ".local-ide": {}, "README.md": "" })
+
+    expect(await fileSystem.snapshotEntries()).toEqual(["README.md"])
   })
 
   test("holds at most 60 entries", async () => {

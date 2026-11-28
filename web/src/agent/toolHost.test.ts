@@ -22,7 +22,7 @@ function setup(content: MemoryDirectoryContent, options: SetupOptions | ChangeAp
   const host = createToolHost({
     workspace: () => workspace,
     approval: currentApproval,
-    search: (root, request) => runSearch(new WorkspaceFileSystem(root), request),
+    search: (root, request, overlay) => runSearch(new WorkspaceFileSystem(root), request, overlay),
     journalCharacterLimit: resolved.journalCharacterLimit,
   })
   const run = (name: string, args: JsonValue, id = "call-1") => host.execute({ id, name, arguments: args })
@@ -237,11 +237,12 @@ describe("grep", () => {
 
 describe("edit", () => {
   test("replaces one match", async () => {
-    const { run, workspace } = setup({ "a.txt": "alpha\nbeta\n" })
+    const { host, run, workspace } = setup({ "a.txt": "alpha\nbeta\n" })
     expect(await run("edit", { path: "a.txt", old: "beta", new: "gamma" })).toMatchObject({
       output: "edited a.txt: 1 replacement(s)",
       is_error: false,
     })
+    await host.accept("call-1")
     expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("alpha\ngamma\n")
   })
 
@@ -258,22 +259,25 @@ describe("edit", () => {
   })
 
   test("replaces all matches", async () => {
-    const { run, workspace } = setup({ "a.txt": "x x x" })
+    const { host, run, workspace } = setup({ "a.txt": "x x x" })
     expect((await run("edit", { path: "a.txt", old: "x", new: "z", all: true })).output).toBe(
       "edited a.txt: 3 replacement(s)",
     )
+    await host.accept("call-1")
     expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("z z z")
   })
 
   test("replaces multi-line text", async () => {
-    const { run, workspace } = setup({ "a.txt": "one\ntwo\nthree\n" })
+    const { host, run, workspace } = setup({ "a.txt": "one\ntwo\nthree\n" })
     await run("edit", { path: "a.txt", old: "one\ntwo\n", new: "1\n" })
+    await host.accept("call-1")
     expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("1\nthree\n")
   })
 
   test("keeps dollar signs in the new text", async () => {
-    const { run, workspace } = setup({ "a.txt": "price" })
+    const { host, run, workspace } = setup({ "a.txt": "price" })
     await run("edit", { path: "a.txt", old: "price", new: "$& $1 $$ $'" })
+    await host.accept("call-1")
     expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("$& $1 $$ $'")
   })
 
@@ -284,20 +288,23 @@ describe("edit", () => {
   })
 
   test("refreshes a clean open buffer", async () => {
-    const { run, workspace } = setup({ "a.txt": "old" })
+    const { host, run, workspace } = setup({ "a.txt": "old" })
     await workspace.openFile("a.txt")
     await run("edit", { path: "a.txt", old: "old", new: "new" })
+    expect(workspace.bufferText("a.txt")).toBe("old")
+    await host.accept("call-1")
     expect(workspace.bufferText("a.txt")).toBe("new")
   })
 })
 
 describe("write", () => {
   test("creates parent directories", async () => {
-    const { run, workspace } = setup({})
+    const { host, run, workspace } = setup({})
     expect(await run("write", { path: "new/deep/file.txt", content: "a\nb\n" })).toMatchObject({
       output: "wrote new/deep/file.txt (2 lines)",
       is_error: false,
     })
+    await host.accept("call-1")
     expect(await workspace.fileSystem.readTextFile("new/deep/file.txt")).toBe("a\nb\n")
   })
 
@@ -325,6 +332,8 @@ describe("change journal", () => {
   test("reverts an edit", async () => {
     const { host, run, workspace } = setup({ "a.txt": "before" })
     await run("edit", { path: "a.txt", old: "before", new: "after" }, "edit-1")
+    expect(host.journal()).toEqual([])
+    expect(await host.accept("edit-1")).toEqual({ kind: "accepted" })
     expect(host.journal()).toEqual([
       { callId: "edit-1", path: "a.txt", earlier: { kind: "text", text: "before" }, content: "after" },
     ])
@@ -336,6 +345,7 @@ describe("change journal", () => {
   test("reports a conflict when the file changed after the edit", async () => {
     const { host, run, workspace } = setup({ "a.txt": "before" })
     await run("edit", { path: "a.txt", old: "before", new: "after" }, "edit-1")
+    await host.accept("edit-1")
     await workspace.fileSystem.writeTextFile("a.txt", "user text")
     expect(await host.revert("edit-1")).toEqual({ kind: "conflict" })
     expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("user text")
@@ -344,6 +354,8 @@ describe("change journal", () => {
   test("deletes a created file", async () => {
     const { host, run, workspace } = setup({})
     await run("write", { path: "dir/new.txt", content: "made" }, "write-1")
+    expect(host.pendingChanges()[0]?.earlier).toEqual({ kind: "absent" })
+    await host.accept("write-1")
     expect(host.journal()[0]?.earlier).toEqual({ kind: "absent" })
     expect(await host.revert("write-1")).toEqual({ kind: "reverted" })
     expect(await workspace.fileSystem.exists("dir/new.txt")).toBe(false)
@@ -355,7 +367,10 @@ describe("change journal", () => {
 
   test("keeps the latest 200 entries", async () => {
     const { host, run } = setup({})
-    for (let index = 0; index < 201; index += 1) await run("write", { path: "a.txt", content: `${index}` }, `w${index}`)
+    for (let index = 0; index < 201; index += 1) {
+      await run("write", { path: "a.txt", content: `${index}` }, `w${index}`)
+      await host.accept(`w${index}`)
+    }
     expect(host.journal()).toHaveLength(200)
     expect(host.journal()[0]?.callId).toBe("w1")
   })
@@ -364,8 +379,11 @@ describe("change journal", () => {
     const block = "a".repeat(11)
     const { host, run } = setup({}, { journalCharacterLimit: 30 })
     await run("write", { path: "first.txt", content: block }, "w0")
+    await host.accept("w0")
     await run("write", { path: "second.txt", content: block }, "w1")
+    await host.accept("w1")
     await run("write", { path: "third.txt", content: block }, "w2")
+    await host.accept("w2")
     expect(host.journal().map((entry) => entry.callId)).toEqual(["w1", "w2"])
   })
 
@@ -373,8 +391,83 @@ describe("change journal", () => {
     const { host, run, workspace } = setup({}, { journalCharacterLimit: 20 })
     await run("write", { path: "big.txt", content: "x".repeat(25) }, "oversize")
     expect(host.journal()).toEqual([])
+    await host.accept("oversize")
+    expect(host.journal()).toEqual([])
     expect(await workspace.fileSystem.readTextFile("big.txt")).toBe("x".repeat(25))
     expect(await host.revert("oversize")).toEqual({ kind: "unknown_change" })
+  })
+})
+
+describe("review files", () => {
+  test("the agent reads the current text and the accepted file stays unchanged", async () => {
+    const { host, run, workspace } = setup({ "a.txt": "alpha\n" })
+    await run("edit", { path: "a.txt", old: "alpha", new: "beta" }, "edit-1")
+    expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("alpha\n")
+    expect((await run("read", { path: "a.txt" }, "read-1")).output).toBe("1|beta")
+    expect(JSON.parse(await workspace.fileSystem.readTextFile(".local-ide/current-state.json"))).toEqual({
+      files: { "a.txt": "beta\n" },
+    })
+    const stored = JSON.parse(await workspace.fileSystem.readTextFile(".local-ide/unaccepted-changes.json"))
+    expect(stored.changes).toEqual([
+      { callId: "edit-1", path: "a.txt", earlier: { kind: "text", text: "alpha\n" }, content: "beta\n" },
+    ])
+
+    await run("edit", { path: "a.txt", old: "beta", new: "gamma" }, "edit-2")
+    expect((await run("read", { path: "a.txt" }, "read-2")).output).toBe("1|gamma")
+    expect((await run("grep", { pattern: "gamma" }, "grep-1")).output).toBe("a.txt:1|gamma")
+    expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("alpha\n")
+
+    await host.accept("edit-2")
+    expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("gamma\n")
+    expect(host.pendingChanges()).toEqual([])
+    await expect(workspace.fileSystem.readTextFile(".local-ide/unaccepted-changes.json")).rejects.toThrow(
+      "error: file not found: .local-ide/unaccepted-changes.json",
+    )
+  })
+
+  test("a declined change is dropped and a later change on that path goes with it", async () => {
+    const { host, run, workspace } = setup({ "a.txt": "one\n" })
+    await run("edit", { path: "a.txt", old: "one", new: "two" }, "edit-1")
+    await run("edit", { path: "a.txt", old: "two", new: "three" }, "edit-2")
+    expect(await host.decline("edit-1")).toEqual({ kind: "declined" })
+    expect(host.pendingChanges()).toEqual([])
+    expect(host.journal()).toEqual([])
+    expect((await run("read", { path: "a.txt" }, "read-1")).output).toBe("1|one")
+    expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("one\n")
+  })
+
+  test("decline of the latest change keeps the earlier unaccepted change", async () => {
+    const { host, run } = setup({ "a.txt": "one\n" })
+    await run("edit", { path: "a.txt", old: "one", new: "two" }, "edit-1")
+    await run("edit", { path: "a.txt", old: "two", new: "three" }, "edit-2")
+    await host.decline("edit-2")
+    expect(host.pendingChanges().map((change) => change.callId)).toEqual(["edit-1"])
+    expect((await run("read", { path: "a.txt" }, "read-1")).output).toBe("1|two")
+  })
+
+  test("glob lists a file that exists only in the current state", async () => {
+    const { run } = setup({})
+    await run("write", { path: "notes.txt", content: "draft\n" }, "write-1")
+    expect((await run("glob", { pattern: "*.txt" }, "glob-1")).output).toBe("notes.txt")
+  })
+
+  test("refuses the review directory", async () => {
+    const { run } = setup({})
+    expect(await run("read", { path: ".local-ide/current-state.json" })).toMatchObject({
+      output: "error: path outside workspace",
+      is_error: true,
+    })
+  })
+
+  test("revert waits until the unaccepted changes are gone", async () => {
+    const { host, run } = setup({ "a.txt": "before" })
+    await run("edit", { path: "a.txt", old: "before", new: "after" }, "edit-1")
+    await host.accept("edit-1")
+    await run("edit", { path: "a.txt", old: "after", new: "later" }, "edit-2")
+    expect(await host.revert("edit-1")).toEqual({
+      kind: "failed",
+      message: "error: a.txt has unaccepted changes. Accept or decline them first.",
+    })
   })
 })
 
@@ -387,7 +480,7 @@ describe("confirm mode", () => {
       { callId: "write-1", path: "a.txt", earlier: { kind: "text", text: "old" }, content: "new" },
     ])
     expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("old")
-    host.approve("write-1")
+    void host.accept("write-1")
     expect(await result).toMatchObject({ output: "wrote a.txt (1 lines)", is_error: false })
     expect(host.pendingChanges()).toEqual([])
     expect(await workspace.fileSystem.readTextFile("a.txt")).toBe("new")
